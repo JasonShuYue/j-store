@@ -1,6 +1,6 @@
 {
   "name": "@jason_shu/j-store",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Lightweight React state & async concurrency management library built on useSyncExternalStore",
   "license": "MIT",
   "repository": {
