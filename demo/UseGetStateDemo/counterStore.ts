@@ -1,5 +1,5 @@
 // src/counterStore.ts
-import { Model } from '../Model';
+import { Model } from '../../src/Model';
 
 interface CounterState {
   count: number;

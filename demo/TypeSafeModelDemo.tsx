@@ -13,9 +13,11 @@ export default function TypeSafeModelDemo() {
   useEffect(() => {
     // 创建类型安全的Model
     const counter = new Model<CounterState>({
-      count: 0,
-      name: 'My Counter',
-      theme: 'light',
+      state: {
+        count: 0,
+        name: 'My Counter',
+        theme: 'light',
+      },
     });
 
     console.log('初始状态:', counter.getState());

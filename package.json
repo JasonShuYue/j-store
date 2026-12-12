@@ -1,8 +1,21 @@
 {
   "name": "@jason_shu/j-store",
   "version": "0.0.1",
-  "description": "A react library developed with dumi",
+  "description": "Lightweight React state & async concurrency management library built on useSyncExternalStore",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JasonShuYue/j-store.git"
+  },
+  "keywords": [
+    "react",
+    "state-management",
+    "useSyncExternalStore",
+    "computed",
+    "watch",
+    "async",
+    "typescript"
+  ],
   "exports": {
     ".": {
       "types": "./dist/esm/index.d.ts",
@@ -36,6 +49,10 @@
     "prepublishOnly": "father doctor && npm run build",
     "release": "changeset publish",
     "start": "npm run dev",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
     "version-packages": "changeset version"
   },
   "commitlint": {
@@ -67,21 +84,26 @@
     "@changesets/cli": "^2.31.0",
     "@commitlint/cli": "^17.1.2",
     "@commitlint/config-conventional": "^17.1.0",
+    "@testing-library/react": "^16.3.3",
     "@types/react": "^18.0.0",
     "@types/react-dom": "^18.0.0",
     "@types/use-sync-external-store": "^1.5.0",
     "@umijs/lint": "^4.0.0",
+    "@vitest/coverage-v8": "^5.1.2",
     "dumi": "^2.4.21",
     "eslint": "^8.23.0",
     "father": "^4.1.0",
     "husky": "^8.0.1",
+    "jsdom": "^31.2.0",
     "lint-staged": "^13.0.3",
     "prettier": "^2.7.1",
     "prettier-plugin-organize-imports": "^3.0.0",
     "prettier-plugin-packagejson": "^2.2.18",
     "react": "^18.0.0",
     "react-dom": "^18.0.0",
-    "stylelint": "^14.9.1"
+    "stylelint": "^14.9.1",
+    "vite": "^6",
+    "vitest": "^5.1.2"
   },
   "peerDependencies": {
     "react": ">=16.9.0",

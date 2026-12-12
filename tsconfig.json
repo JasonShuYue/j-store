@@ -15,9 +15,12 @@
   "include": [
     ".dumirc.ts",
     ".fatherrc.ts",
+    "vitest.config.ts",
     "src/**/*",
+    "test/**/*",
     "demo/AsyncDemo",
     "demo/ComputedDemo",
+    "demo/UseGetStateDemo",
     "demo/WatchDemo",
     "demo/BasicModelDemo.tsx",
     "demo/CompleteModelDemo.tsx",

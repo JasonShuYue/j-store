@@ -6,9 +6,11 @@ export default function UpdateModelDemo() {
   useEffect(() => {
     // 创建一个有多个属性的状态
     const counter = new Model({
-      count: 0,
-      name: 'My Counter',
-      theme: 'light',
+      state: {
+        count: 0,
+        name: 'My Counter',
+        theme: 'light',
+      },
     });
 
     console.log('初始状态:', counter.getState());

@@ -1,118 +1,169 @@
+import type { IAsyncManagerOptions } from '../type';
 import { EventEmitter2 } from '../utils';
 
-// AsyncManager配置选项
-export interface AsyncManagerOptions {
-  retryCount?: number; // 重试次数
-  retryInterval?: number; // 重试间隔（毫秒）
-}
+export type AsyncManagerOptions = IAsyncManagerOptions;
 
-// 执行函数的类型定义
-type AsyncExecFunction<T> = (
-  aborts: {
-    lastAbortController: AbortController | null; // 上一个请求的控制器
-    abortController: AbortController; // 当前请求的控制器
-  },
-  tryCount: number, // 当前重试次数
+export type AsyncExecAborts = {
+  lastAbortController: AbortController | null;
+  abortController: AbortController;
+};
+
+export type AsyncExecFunction<T> = (
+  aborts: AsyncExecAborts,
+  tryCount: number,
 ) => Promise<T>;
 
-const DEFAULT_TIMEOUT = 300;
+const DEFAULT_RETRY_INTERVAL = 300;
+
+interface IPendingRetry {
+  timer: ReturnType<typeof setTimeout>;
+  cancel: () => void;
+}
 
 export class AsyncManager<
-  T,
-  Fn extends (
-    aborts: {
-      lastAbortController: AbortController | null;
-      abortController: AbortController;
-    },
-    tryCount: number,
-  ) => Promise<T>,
+  T = any,
+  Fn extends AsyncExecFunction<T> = AsyncExecFunction<T>,
 > extends EventEmitter2<{
   loading: (() => void)[];
-  success: ((result: any) => void)[];
+  success: ((result: T) => void)[];
   error: ((error: Error) => void)[];
-  finish: ((error: Error | null, result: any) => void)[];
+  finish: ((error: Error | null, result: T | null) => void)[];
 }> {
-  execId = 0; // 执行ID，用于解决竞态条件
+  execId = 0;
   options: AsyncManagerOptions = {};
-  abortSignalMap: Record<number, AbortController> = {}; // 存储每个请求的控制器
+  abortSignalMap: Record<number, AbortController> = {};
+  private retryTimers = new Map<number, IPendingRetry>();
 
   constructor(options?: AsyncManagerOptions) {
     super();
     if (options) {
-      this.options = options;
+      this.options = { ...options };
     }
   }
 
-  // 获取当前执行ID
+  setOptions(options?: AsyncManagerOptions) {
+    if (options) {
+      this.options = { ...this.options, ...options };
+    }
+  }
+
   getCurrentExecId() {
     return this.execId;
   }
 
-  // 获取指定执行ID的控制器
   getAbortController(execId: number) {
     return this.abortSignalMap[execId];
   }
 
-  // 🎯 核心方法：执行异步操作
+  private cancelPendingRetries() {
+    this.retryTimers.forEach((pending) => {
+      pending.cancel();
+    });
+    this.retryTimers.clear();
+  }
+
+  abort() {
+    this.execId += 1;
+    this.cancelPendingRetries();
+    Object.keys(this.abortSignalMap).forEach((key) => {
+      const id = Number(key);
+      this.abortSignalMap[id]?.abort();
+      delete this.abortSignalMap[id];
+    });
+  }
+
+  destroy() {
+    this.abort();
+    this.offAllListeners();
+  }
+
   exec(fn: Fn): Promise<T> {
     let tryCount = 0;
-    const execId = ++this.execId; // 生成新的执行ID
+    const execId = ++this.execId;
+    this.cancelPendingRetries();
 
-    // 触发loading事件
     this.emit('loading');
 
-    return new Promise((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       const _exec = () => {
-        // 获取上一个请求的控制器
-        const lastAbortController = this.abortSignalMap[execId - 1] || null;
+        if (execId !== this.execId) {
+          delete this.abortSignalMap[execId];
+          return;
+        }
 
-        // 创建当前请求的控制器
+        const lastAbortController = this.abortSignalMap[execId - 1] || null;
         const abortController = (this.abortSignalMap[execId] =
           new AbortController());
 
-        // 执行用户提供的异步函数
-        fn(
-          {
-            lastAbortController,
-            abortController,
-          },
-          tryCount,
-        )
+        let taskPromise: Promise<T>;
+        try {
+          taskPromise = Promise.resolve(
+            fn(
+              {
+                lastAbortController,
+                abortController,
+              },
+              tryCount,
+            ),
+          );
+        } catch (syncError) {
+          taskPromise = Promise.reject(syncError);
+        }
+
+        taskPromise
           .then((res) => {
-            // 🎯 关键：只有最新的请求才处理成功结果
+            delete this.abortSignalMap[execId];
             if (execId === this.execId) {
               this.emit('success', res);
             }
-            resolve(res);
-            delete this.abortSignalMap[execId];
             this.emit('finish', null, res);
-            return res;
+            resolve(res);
           })
           .catch((e) => {
-            // 🎯 关键：只有最新的请求才处理错误
+            const error = e instanceof Error ? e : new Error(String(e));
+
             if (execId === this.execId) {
-              // 检查是否需要重试
-              if (tryCount < (this.options.retryCount || 0)) {
-                setTimeout(() => {
-                  _exec(); // 重试
-                }, this.options.retryInterval || DEFAULT_TIMEOUT);
+              const maxRetry = this.options.retryCount || 0;
+              if (tryCount < maxRetry) {
+                tryCount += 1;
+                const retryInterval =
+                  this.options.retryInterval ?? DEFAULT_RETRY_INTERVAL;
+
+                const timer = setTimeout(() => {
+                  this.retryTimers.delete(execId);
+                  if (execId !== this.execId) {
+                    delete this.abortSignalMap[execId];
+                    this.emit('finish', error, null);
+                    reject(error);
+                    return;
+                  }
+                  _exec();
+                }, retryInterval);
+
+                this.retryTimers.set(execId, {
+                  timer,
+                  cancel: () => {
+                    clearTimeout(timer);
+                    delete this.abortSignalMap[execId];
+                    this.emit('finish', error, null);
+                    reject(error);
+                  },
+                });
               } else {
-                this.emit('error', e);
-                reject(e);
                 delete this.abortSignalMap[execId];
-                this.emit('finish', e, null);
+                this.emit('error', error);
+                this.emit('finish', error, null);
+                reject(error);
               }
             } else {
-              // 非最新请求，直接清理并拒绝
               delete this.abortSignalMap[execId];
-              this.emit('finish', e, null);
-              reject(e);
+              this.emit('finish', error, null);
+              reject(error);
             }
-            tryCount++;
           });
       };
 
-      _exec(); // 开始执行
+      _exec();
     });
   }
 }

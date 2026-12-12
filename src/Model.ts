@@ -1,22 +1,23 @@
 import { useCallback } from 'react';
 import useSyncExternalStoreExports from 'use-sync-external-store/shim/with-selector';
-import type { AsyncManagerOptions } from './Manager/AsyncManager';
+import type { AsyncExecFunction } from './Manager/AsyncManager';
 import { AsyncManager } from './Manager/AsyncManager';
 import { useMemoizedFn } from './hooks';
 import type {
   IDispatchOptions,
+  IModelAsyncOptions,
   IModelConfig,
-  TComputed,
   TEqualityFn,
+  TSelectorFn,
 } from './type';
 import { calcComputedState, execWatchHandler, shallowEqualKeys } from './utils';
 
 const { useSyncExternalStoreWithSelector } = useSyncExternalStoreExports;
 
-type TSubscribeFunc<
+export type TSubscribeFunc<
   TState extends Record<string, any> = Record<string, any>,
   TEffects extends Record<string, any> = Record<string, any>,
-> = (state: Model<TState, TEffects>, silent: boolean) => any;
+> = (model: Model<TState, TEffects>, silent: boolean) => any;
 
 export class Model<
   TState extends Record<string, any> = Record<string, any>,
@@ -28,32 +29,33 @@ export class Model<
   _subscribes: TSubscribeFunc<TState, TEffects>[] = [];
   _isInited = false;
 
-  effects?: Partial<TEffects>;
-  computed?: TComputed<TState>; // 🆕 新增：计算属性配置
   asyncManagerMap: Record<
     string,
     AsyncManager<
-      Partial<TState>,
-      (
-        aborts: {
-          lastAbortController: AbortController | null;
-          abortController: AbortController;
-        },
-        tryCount: number,
-      ) => Promise<Partial<TState>>
+      Partial<TState> | void,
+      AsyncExecFunction<Partial<TState> | void>
     >
   > = {};
+
+  private asyncManagerBindings: Record<string, Array<() => void>> = {};
 
   constructor(public config: IModelConfig<TState, TEffects>) {}
 
   init() {
     if (!this._isInited) {
       this._isInited = true;
-      const config = this.config;
+      const initialState = (this.config?.state || {}) as TState;
+      const prevState = {} as TState;
+      const nextState = this.calcState(prevState, initialState);
 
-      // 🆕 使用 getActualState 处理初始状态（包含计算属性）
-      this.state = this.getActualState({} as TState, config.state || {});
-      this._preState = { ...this.state };
+      this.state = nextState;
+      this._preState = { ...nextState };
+
+      execWatchHandler({
+        prevState,
+        nextState,
+        watch: this.config?.watch,
+      });
     }
   }
 
@@ -68,32 +70,67 @@ export class Model<
     state: Partial<TState> | ((state: TState) => Partial<TState>),
     options?: IDispatchOptions,
   ) {
+    if (this.isUnMount) return;
+
     if (!this._isInited) {
       this.init();
     }
 
-    if (state) {
-      // 1. 处理函数形式的state
-      let payload: Partial<TState>;
-      if (typeof state === 'function') {
-        payload = state(this.state);
-      } else {
-        payload = state;
-      }
+    if (!state) return;
 
-      // 🆕 2. 使用getActualState处理状态（包含计算属性）
-      this.state = this.getActualState(this._preState, payload);
+    const prevState = this.state;
+    const payload = typeof state === 'function' ? state(prevState) : state;
+    const nextState = this.calcState(prevState, payload);
 
-      // 3. 分发更新
-      this.dispatch(options);
-      this._preState = { ...this.state };
-    }
+    this.state = nextState;
+    this._preState = { ...nextState };
+
+    execWatchHandler({
+      prevState,
+      nextState,
+      watch: this.config?.watch,
+    });
+
+    this.dispatch(options);
+  }
+
+  reset(options?: IDispatchOptions) {
+    if (this.isUnMount) return;
+
+    const prevState = this._isInited ? this.state : ({} as TState);
+    this._isInited = true;
+    const initialState = (this.config?.state || {}) as TState;
+    const nextState = this.calcState({} as TState, initialState);
+
+    this.state = nextState;
+    this._preState = { ...nextState };
+
+    execWatchHandler({
+      prevState,
+      nextState,
+      watch: this.config?.watch,
+    });
+
+    this.dispatch(options);
+  }
+
+  destroy() {
+    this.isUnMount = true;
+    this._subscribes = [];
+
+    Object.keys(this.asyncManagerMap).forEach((name) => {
+      this.asyncManagerMap[name].destroy();
+    });
+    this.asyncManagerMap = {};
+    this.asyncManagerBindings = {};
   }
 
   dispatch(options?: IDispatchOptions): void {
     if (this.isUnMount) return;
 
-    this._subscribes.forEach((func) => func(this, options?.silent || false));
+    [...this._subscribes].forEach((func) =>
+      func(this, Boolean(options?.silent)),
+    );
   }
 
   subscribe(func: TSubscribeFunc<TState, TEffects>): () => void {
@@ -109,7 +146,10 @@ export class Model<
     }
   }
 
-  useSelector = (equalityFn?: TEqualityFn<TState>) => {
+  useSelector = <TSelected = TState>(
+    selector?: TSelectorFn<TState, TSelected>,
+    equalityFn?: TEqualityFn<TSelected>,
+  ): TSelected => {
     const subscribe = useCallback(
       (listener: () => void) => {
         return this.subscribe((_, silent) => {
@@ -121,75 +161,67 @@ export class Model<
       [this],
     );
 
-    const selector = useMemoizedFn((state: TState) => state);
-    const isEqual = useMemoizedFn((prevState: TState, nextState: TState) => {
+    const memoizedSelector = useMemoizedFn((state: TState) =>
+      selector ? selector(state) : (state as unknown as TSelected),
+    );
+
+    const isEqual = useMemoizedFn((prev: TSelected, next: TSelected) => {
       if (equalityFn) {
-        return equalityFn(prevState, nextState);
+        return equalityFn(prev, next);
       }
-      return Object.is(prevState, nextState);
+      return Object.is(prev, next);
     });
 
-    const state = useSyncExternalStoreWithSelector(
+    return useSyncExternalStoreWithSelector(
       subscribe,
       this.getState,
       this.getState,
-      selector,
+      memoizedSelector,
       isEqual,
     );
-
-    return state;
   };
 
   useGetState = <Key extends keyof TState & string>(
     keys?: Key[],
     equalityFn?: TEqualityFn<TState>,
-  ) => {
-    return this.useSelector((prevState, nextState) => {
-      if (equalityFn) {
-        return equalityFn(prevState, nextState);
-      }
-      if (keys && shallowEqualKeys(prevState, nextState, keys)) {
-        return true;
-      }
-      return false;
-    });
+  ): TState => {
+    return this.useSelector(
+      (state) => state,
+      (prevState, nextState) => {
+        if (equalityFn) {
+          return equalityFn(prevState, nextState);
+        }
+        if (keys && keys.length > 0) {
+          return shallowEqualKeys(prevState, nextState, keys);
+        }
+        return shallowEqualKeys(prevState, nextState);
+      },
+    );
   };
 
-  // 🆕 新增：getActualState方法（源码中的核心方法）
-  getActualState(prevState: TState, payload: Partial<TState>): TState {
-    // 1. 合并状态
-    let nextState = { ...prevState, ...payload };
+  private calcState(prevState: TState, payload: Partial<TState>): TState {
+    const mergedState = { ...prevState, ...payload };
 
-    // 2. 获取配置
-    const { watch, computed } = this.config || {};
-
-    // 🆕 3. 处理计算属性
-    nextState = calcComputedState<TState>({
+    return calcComputedState<TState>({
       prevState,
-      nextState,
-      computed,
+      nextState: mergedState,
+      computed: this.config?.computed,
     });
+  }
 
-    // 4. 执行 watch
+  getActualState(prevState: TState, payload: Partial<TState>): TState {
+    const nextState = this.calcState(prevState, payload);
+
     execWatchHandler({
       prevState,
       nextState,
-      watch,
+      watch: this.config?.watch,
     });
 
     return nextState;
   }
 
-  // 🆕 新增：asyncManager方法（源码中的实现）
-  asyncManager(
-    name: string,
-    options?: {
-      loadingKey?: string;
-      errorKey?: string;
-      config?: AsyncManagerOptions;
-      showLoading?: boolean;
-    },
-  ) {
+  asyncManager(name: string, options?: IModelAsyncOptions) {
     const {
       loadingKey = 'loading',
       errorKey = 'error',
@@ -197,18 +229,20 @@ export class Model<
       config,
     } = options || {};
 
-    // 如果不存在，创建新的AsyncManager
     if (!this.asyncManagerMap[name]) {
       this.asyncManagerMap[name] = new AsyncManager(config);
+    } else if (config) {
+      this.asyncManagerMap[name].setOptions(config);
     }
 
     const asyncManager = this.asyncManagerMap[name];
 
-    // 🎯 关键：清除之前的监听器，重新绑定
-    asyncManager.offAllListeners();
+    // Only unbind previous Model-managed listeners without clearing external user listeners
+    if (this.asyncManagerBindings[name]) {
+      this.asyncManagerBindings[name].forEach((off) => off());
+    }
 
-    // 🎯 绑定loading事件
-    asyncManager.on('loading', () => {
+    const offLoading = asyncManager.on('loading', () => {
       if (showLoading) {
         this.setState({
           [loadingKey]: true,
@@ -216,24 +250,28 @@ export class Model<
       }
     });
 
-    // 🎯 绑定success事件
-    asyncManager.on('success', (result) => {
-      if (typeof result === 'object' && result !== null) {
-        this.setState({
-          [loadingKey]: false,
-          ...result, // 🎯 关键：将结果合并到状态中
-        } as Partial<TState>);
+    const offSuccess = asyncManager.on('success', (result) => {
+      const nextPatch: Record<string, any> = {
+        [loadingKey]: false,
+      };
+      if (errorKey in this.getState()) {
+        nextPatch[errorKey] = null;
       }
+      if (typeof result === 'object' && result !== null) {
+        Object.assign(nextPatch, result);
+      }
+      this.setState(nextPatch as Partial<TState>);
     });
 
-    // 🎯 绑定error事件
-    asyncManager.on('error', (error) => {
+    const offError = asyncManager.on('error', (error) => {
       this.setState({
         [loadingKey]: false,
         [errorKey]: error,
       } as Partial<TState>);
     });
 
-    return this.asyncManagerMap[name];
+    this.asyncManagerBindings[name] = [offLoading, offSuccess, offError];
+
+    return asyncManager;
   }
 }

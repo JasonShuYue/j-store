@@ -19,8 +19,10 @@ export default function SubscriptionDemo() {
   useEffect(() => {
     // 创建Model实例（使用config模式）
     const counter = new Model<CounterState>({
-      count: 0,
-      name: 'My Counter',
+      state: {
+        count: 0,
+        name: 'My Counter',
+      },
     });
 
     addLog('✅ Model创建完成');

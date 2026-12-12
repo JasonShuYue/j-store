@@ -1,7 +1,7 @@
 // src/TestSubDemo.tsx
 import React, { useEffect } from 'react';
 import { Model } from '../src/Model';
-const counter = new Model({ count: 0 });
+const counter = new Model({ state: { count: 0 } });
 export default function BasicModelDemo() {
   useEffect(() => {
     // 使用 new 关键字创建Model的实例

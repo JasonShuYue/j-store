@@ -22,17 +22,19 @@ export default function CompleteModelDemo() {
   useEffect(() => {
     // 创建实例
     const app = new Model<AppState>({
-      user: {
-        name: 'John',
-        age: 25,
-      },
-      settings: {
-        theme: 'light',
-        language: 'zh',
-      },
-      counters: {
-        likes: 0,
-        views: 0,
+      state: {
+        user: {
+          name: 'John',
+          age: 25,
+        },
+        settings: {
+          theme: 'light',
+          language: 'zh',
+        },
+        counters: {
+          likes: 0,
+          views: 0,
+        },
       },
     });
 
